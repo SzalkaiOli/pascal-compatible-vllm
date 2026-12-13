@@ -32,9 +32,9 @@ import torch
 # The arch the Pascal-only kernels (SIMT QSA, DP4A) build for.
 _PASCAL_GENCODE = "-gencode=arch=compute_61,code=sm_61"
 
-# Arch-neutral kernels (the streamed-GGUF expert kernels) use __dp4a, so sm_61 is
-# their floor; they build for the device they run on.
-_MIN_DEVICE_ARCH = (6, 1)
+# Arch-neutral kernels (the streamed-GGUF, skinny GEMM, and SIMT QSA kernels)
+# require Pascal (sm_60) or newer; they build for the device they run on.
+_MIN_DEVICE_ARCH = (6, 0)
 
 
 def device_gencode(device: "torch.device | int | None" = None) -> str:
@@ -44,7 +44,7 @@ def device_gencode(device: "torch.device | int | None" = None) -> str:
     arch-neutral kernel has the same flags, hash and build directory as before.
 
     Raises:
-        ValueError: If the device is below sm_61 (no ``__dp4a``).
+        ValueError: If the device is below sm_60.
 
     """
     if device is None:
@@ -52,8 +52,8 @@ def device_gencode(device: "torch.device | int | None" = None) -> str:
     major, minor = tuple(torch.cuda.get_device_capability(device))[:2]
     if (major, minor) < _MIN_DEVICE_ARCH:
         raise ValueError(
-            f"compute capability {major}.{minor} is below 6.1; the streamed-GGUF "
-            "kernels need __dp4a"
+            f"compute capability {major}.{minor} is below 6.0; the streamed-GGUF "
+            "kernels require Pascal (sm_60) or newer"
         )
     return f"-gencode=arch=compute_{major}{minor},code=sm_{major}{minor}"
 

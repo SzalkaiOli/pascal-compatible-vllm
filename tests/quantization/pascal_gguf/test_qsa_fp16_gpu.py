@@ -360,8 +360,8 @@ def _attention_inputs(rows, kv_heads, topk, seed, group=12):
 
 
 def _pascal_only():
-    if torch.cuda.get_device_capability() != (6, 1):
-        pytest.skip("the SIMT kernel is the sm_61 path")
+    if tuple(torch.cuda.get_device_capability())[:2] not in ((6, 0), (6, 1)):
+        pytest.skip("the SIMT kernel is the Pascal (sm_60/sm_61) path")
 
 
 @pytest.mark.parametrize(

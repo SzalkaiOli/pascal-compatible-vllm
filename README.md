@@ -38,6 +38,7 @@ versions, the price source, where llama.cpp is the better choice):
 | Pascal and newer cards in one host | Experimental: builds for `"6.1;8.6"`; tested with ERNIE 5.5 only |
 | Other GGUF models and quantizations | Not yet: the streamed GGUF path covers the Qwen4 and ERNIE 5.5 architectures |
 | GTX 10-series, Titan Xp | Same compute capability as the P40; untested |
+| Tesla P100 (`sm_60`) | Experimental (`UNVERIFIED ON GPU`): non-DP4A paths and streamed GGUF (`fp32` activations); DP4A paths stay `sm_61`-only |
 
 More hardware, models and measurements are on the way.
 

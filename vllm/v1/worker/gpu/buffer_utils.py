@@ -87,7 +87,7 @@ def _pool_buffer_cls() -> type:
     """Buffer class of :class:`UvaBufferPool` slots.
 
     UVA (upstream default) unless pinned memory is unavailable, or the device
-    is a Pascal sm_61 part (or ``VLLM_GPU_STATE_DEVICE_BUFFERS=1``), where
+    is a Pascal sm_60/sm_61 part (or ``VLLM_GPU_STATE_DEVICE_BUFFERS=1``), where
     per-program reads of host memory dominate the sampling and input-prep
     kernels; ``VLLM_GPU_STATE_DEVICE_BUFFERS=0`` keeps UVA there.
     """
@@ -98,9 +98,9 @@ def _pool_buffer_cls() -> type:
     env = os.environ.get("VLLM_GPU_STATE_DEVICE_BUFFERS")
     if env is not None:
         return DeviceMirrorBuffer if env == "1" else UvaBuffer
-    from vllm.utils.pascal_capability import is_pascal_sm61
+    from vllm.utils.pascal_capability import is_pascal
 
-    return DeviceMirrorBuffer if is_pascal_sm61() else UvaBuffer
+    return DeviceMirrorBuffer if is_pascal() else UvaBuffer
 
 
 class UvaBufferPool:

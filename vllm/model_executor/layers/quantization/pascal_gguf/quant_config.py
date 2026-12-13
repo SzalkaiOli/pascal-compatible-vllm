@@ -7,8 +7,9 @@ executed from the compact GGUF backing store (:mod:`.expert_store`). Dense linea
 layers are plain fp16 parameters filled by :mod:`.loader`; the PLE n-gram table
 is host-resident (:class:`.runtime.PleTable`). The path is opt-in
 (``quantization_config.quant_method == "pascal_gguf"``). Any CUDA GPU of compute
-capability 6.1 or newer (the expert kernels build for the device they run on and
-need ``__dp4a``); Pascal-only kernels elsewhere stay gated to sm_61.
+capability 6.0 or newer (the fp32 streamed-expert kernels build for the device
+they run on; DP4A paths require 6.1+); Pascal-only non-DP4A kernels accept
+6.0 and 6.1.
 """
 
 import logging

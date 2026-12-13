@@ -211,8 +211,10 @@ def test_engine_defaults_skip_other_models(monkeypatch):
     [
         ([(6, 1), (6, 1), (8, 6)], 3, None, "1"),
         ([(6, 1), (6, 1)], 2, None, "1"),
+        ([(6, 0), (6, 0)], 2, None, "1"),
         ([(8, 6), (8, 6)], 2, None, None),  # no Pascal card
         ([(6, 1)], 1, None, None),  # one GPU: no NCCL traffic
+        ([(6, 0)], 1, None, None),  # one GPU: no NCCL traffic
         ([(6, 1), (6, 1)], 2, "0", "0"),  # user value kept
     ],
 )

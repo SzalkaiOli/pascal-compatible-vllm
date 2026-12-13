@@ -37,6 +37,16 @@ __device__ __forceinline__ int ld32(
   const uint16_t* q = reinterpret_cast<const uint16_t*>(p);
   return (int)((unsigned)q[0] | ((unsigned)q[1] << 16));
 }
+__device__ __forceinline__ int dp4a_s8(int a, int b, int c) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610
+  return __dp4a(a, b, c);
+#else  // sm_60 compile fallback; host checks refuse DP4A kernels below sm_61
+#pragma unroll
+  for (int i = 0; i < 32; i += 8)
+    c += (int)(int8_t)(a >> i) * (int)(int8_t)(b >> i);
+  return c;
+#endif
+}
 // 4 table lookups of nibbles packed in 'q4' (low nibbles -> .x, high nibbles ->
 // .y), as 4 int8 per int. D3-4: byte-permute lookup (ggml's
 // get_int_from_table_16, ggml/src/ggml-cuda/vecdotq.cuh, MIT): the table is
@@ -366,12 +376,12 @@ __global__ void __launch_bounds__(128)
           const float xd = x_d[(long long)t * ngroups + g];
           int s = 0;
 #pragma unroll
-          for (int i = 0; i < 8; i++) s = __dp4a(w[i], xq[i], s);
+          for (int i = 0; i < 8; i++) s = dp4a_s8(w[i], xq[i], s);
           acc_a[j] += xd * sc * (float)s;
           if (FUSED_SWIGLU) {
             int s2 = 0;
 #pragma unroll
-            for (int i = 0; i < 8; i++) s2 = __dp4a(wb_[i], xq[i], s2);
+            for (int i = 0; i < 8; i++) s2 = dp4a_s8(wb_[i], xq[i], s2);
             acc_b[j] += xd * sc2 * (float)s2;
           }
         }
@@ -1735,22 +1745,22 @@ __global__ void __launch_bounds__(128)
             const float2 wd = Wd[k][w][row];
 #pragma unroll
             for (int t = 0; t < TM; t++) {
-              int s = __dp4a((int)c[0], (int)xa[t].x, 0);
-              s = __dp4a((int)c[1], (int)xa[t].y, s);
-              s = __dp4a((int)c[2], (int)xa[t].z, s);
-              s = __dp4a((int)c[3], (int)xa[t].w, s);
+              int s = dp4a_s8((int)c[0], (int)xa[t].x, 0);
+              s = dp4a_s8((int)c[1], (int)xa[t].y, s);
+              s = dp4a_s8((int)c[2], (int)xa[t].z, s);
+              s = dp4a_s8((int)c[3], (int)xa[t].w, s);
               if constexpr (QT == 11) {
-                int s1 = __dp4a((int)c[4], (int)xb[t].x, 0);
-                s1 = __dp4a((int)c[5], (int)xb[t].y, s1);
-                s1 = __dp4a((int)c[6], (int)xb[t].z, s1);
-                s1 = __dp4a((int)c[7], (int)xb[t].w, s1);
+                int s1 = dp4a_s8((int)c[4], (int)xb[t].x, 0);
+                s1 = dp4a_s8((int)c[5], (int)xb[t].y, s1);
+                s1 = dp4a_s8((int)c[6], (int)xb[t].z, s1);
+                s1 = dp4a_s8((int)c[7], (int)xb[t].w, s1);
                 acc[t][r][w] = fmaf(fmaf((float)s, wd.x, (float)s1 * wd.y),
                                     xd[t].x, acc[t][r][w]);
               } else {
-                s = __dp4a((int)c[4], (int)xb[t].x, s);
-                s = __dp4a((int)c[5], (int)xb[t].y, s);
-                s = __dp4a((int)c[6], (int)xb[t].z, s);
-                s = __dp4a((int)c[7], (int)xb[t].w, s);
+                s = dp4a_s8((int)c[4], (int)xb[t].x, s);
+                s = dp4a_s8((int)c[5], (int)xb[t].y, s);
+                s = dp4a_s8((int)c[6], (int)xb[t].z, s);
+                s = dp4a_s8((int)c[7], (int)xb[t].w, s);
                 acc[t][r][w] = fmaf((float)s, wd.x * xd[t].x,
                                     fmaf(-wd.y, xd[t].y, acc[t][r][w]));
               }
@@ -1934,6 +1944,13 @@ void mmvq(const at::Tensor& raw, int64_t qtype, int64_t expert_stride,
           int64_t nt, const c10::optional<at::Tensor>& slots_opt) {
   TORCH_CHECK(raw.is_cuda() && x_q.is_cuda() && y.is_cuda(),
               "CUDA tensors required");
+  int major = 0, minor = 0;
+  cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor,
+                         raw.device().index());
+  cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor,
+                         raw.device().index());
+  TORCH_CHECK(major > 6 || (major == 6 && minor >= 1),
+              "pascal_gguf mmvq (q8/DP4A) requires compute capability >= 6.1");
   check_qtype_and_grid(qtype, grid);
   const int64_t k = x_q.size(1);
   TORCH_CHECK(k % qt_block((int)qtype) == 0,

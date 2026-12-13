@@ -287,7 +287,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
 # below, selected at the launch site only when an opt-in is honoured on the
 # exact sm_61 device; with the envs unset every GPU runs the upstream kernel
 # with the upstream tuning space.
-from vllm.utils.pascal_capability import is_pascal_sm61, pascal_default_on, pascal_opt_in  # noqa: E402
+from vllm.utils.pascal_capability import is_pascal, pascal_default_on, pascal_opt_in  # noqa: E402
 
 # sm<70 only: fp16 FMA runs at 1/64 of the fp32 rate there, so the recurrence's
 # small dots are faster (and more accurate) with fp32 operands.
@@ -622,18 +622,18 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64_pascal(
             tl.store(p_ht, b_h4.to(p_ht.dtype.element_ty), boundary_check=(0, 1))
 
 
-_SM61_BY_DEVICE: dict[int, bool] = {}
+_PASCAL_BY_DEVICE: dict[int, bool] = {}
 
 
-def _call_device_is_sm61(t: torch.Tensor) -> bool:
-    """sm_61 check for the device a call runs on (cached per CUDA device index);
+def _call_device_is_pascal(t: torch.Tensor) -> bool:
+    """Pascal check for the device a call runs on (cached per CUDA device index);
     non-CUDA tensors (CPU dispatch tests) get the platform's answer."""
     if not t.is_cuda:
-        return is_pascal_sm61()
+        return is_pascal()
     idx = t.device.index if t.device.index is not None else torch.cuda.current_device()
-    hit = _SM61_BY_DEVICE.get(idx)
+    hit = _PASCAL_BY_DEVICE.get(idx)
     if hit is None:
-        hit = _SM61_BY_DEVICE[idx] = is_pascal_sm61(idx)
+        hit = _PASCAL_BY_DEVICE[idx] = is_pascal(idx)
     return hit
 
 
@@ -688,7 +688,7 @@ def chunk_gated_delta_rule_fwd_h(
     # device, so a non-Pascal stage always runs the upstream kernel.
     kernel = (
         chunk_gated_delta_rule_fwd_kernel_h_blockdim64_pascal
-        if (_GDN_FP32_DOT or _GDN_WIDE_TUNE) and _call_device_is_sm61(k)
+        if (_GDN_FP32_DOT or _GDN_WIDE_TUNE) and _call_device_is_pascal(k)
         else chunk_gated_delta_rule_fwd_kernel_h_blockdim64
     )
     kernel[grid](

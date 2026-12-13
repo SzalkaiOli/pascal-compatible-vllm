@@ -36,7 +36,9 @@ def load(name: str = "qsa_pascal", flags: tuple[str, ...] = ()):
     if key not in _EXT:
         from vllm.utils.pascal_jit import load_pascal_cuda_extension
 
-        _EXT[key] = load_pascal_cuda_extension(name, [_SRC], extra_cflags=flags)
+        _EXT[key] = load_pascal_cuda_extension(
+            name, [_SRC], extra_cflags=flags, for_device=True
+        )
     return _EXT[key]
 
 

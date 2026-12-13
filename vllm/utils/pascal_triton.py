@@ -103,11 +103,12 @@ VERIFY_HINT = "run python -m vllm.utils.pascal_triton"
 
 # Bump when the probe kernel, its compile options or the classifier change, so
 # verdicts stored on disk by an older probe are not reused.
-PROBE_VERSION = 1
+PROBE_VERSION = 2
 # PTX ISA version the probe is lowered for. Pinned so the probe never asks
 # ``ptxas`` for its version (8.4 is what the CUDA 12.4 toolkit selects).
 PROBE_PTX_VERSION = 84
 PROBE_CAPABILITY = 61
+SUPPORTED_PROBE_CAPABILITIES = (60, 61)
 
 # Memory-order (".sem") qualifiers of PTX atom/red. The patch drops them below
 # sm_70; stock Triton emits them, and ptxas rejects them for sm_61.
@@ -193,25 +194,30 @@ def _ptx_instructions(ptx: str) -> list[str]:
     return out
 
 
-def classify_probe_ptx(ptx: str) -> ProbeVerdict:
+def classify_probe_ptx(
+    ptx: str, capability: int = PROBE_CAPABILITY
+) -> ProbeVerdict:
     """Classifies the PTX of the probe kernel as patched or not.
 
-    Patched: the PTX targets sm_61, contains at least one ``atom``/``red``
-    instruction, no atomic carries a memory-order qualifier, and each atomic
-    is immediately preceded and followed by a ``membar`` instruction.
+    Patched: the PTX targets ``sm_{capability}``, contains at least one
+    ``atom``/``red`` instruction, no atomic carries a memory-order qualifier,
+    and each atomic is immediately preceded and followed by a ``membar``
+    instruction.
 
     Args:
-        ptx: PTX text of the probe kernel compiled for sm_61.
+        ptx: PTX text of the probe kernel compiled for ``sm_{capability}``.
+        capability: Target SM architecture integer (e.g. 60 or 61).
 
     Returns:
         The verdict and its evidence. Pure text processing: no ptxas, no GPU.
 
     """
     target = _ptx_target(ptx)
-    if target != f"sm_{PROBE_CAPABILITY}":
+    if target != f"sm_{capability}":
         found = target or "none"
         return ProbeVerdict(
-            None, f"probe PTX does not target sm_{PROBE_CAPABILITY} (.target {found})"
+            None,
+            f"probe PTX does not target sm_{capability} (.target {found})",
         )
 
     insns = _ptx_instructions(ptx)
@@ -253,12 +259,12 @@ def classify_probe_ptx(ptx: str) -> ProbeVerdict:
     )
 
 
-def compile_probe_ptx() -> str:
-    """Compiles the one-atomic probe kernel for sm_61 and returns its PTX.
+def compile_probe_ptx(capability: int = PROBE_CAPABILITY) -> str:
+    """Compiles the one-atomic probe kernel for ``sm_{capability}`` to PTX.
 
     Runs Triton's own NVIDIA stages (ttir, ttgir, llir, ptx) for
-    ``GPUTarget("cuda", 61, 32)`` and stops before the cubin stage, with the
-    PTX ISA version pinned, so neither ``ptxas`` nor a GPU is needed. The
+    ``GPUTarget("cuda", capability, 32)`` and stops before the cubin stage, with
+    the PTX ISA version pinned, so neither ``ptxas`` nor a GPU is needed. The
     Triton kernel cache is not used (its key asks ``ptxas`` for its version).
 
     Raises:
@@ -275,13 +281,13 @@ def compile_probe_ptx() -> str:
         tl.atomic_add(ptr + tl.arange(0, 128), val)
 
     kernel = triton.jit(pascal_atomic_probe)
-    target = GPUTarget("cuda", PROBE_CAPABILITY, 32)
+    target = GPUTarget("cuda", capability, 32)
     backend = make_backend(target)
     src = ASTSource(fn=kernel, signature={"ptr": "*i32", "val": "i32"})
     options = backend.parse_options(
         {
             **src.parse_options(),
-            "arch": f"sm{PROBE_CAPABILITY}",
+            "arch": f"sm{capability}",
             "ptx_version": PROBE_PTX_VERSION,
             "num_warps": 4,
         }
@@ -304,7 +310,7 @@ def compile_probe_ptx() -> str:
     return str(module)
 
 
-def _triton_cache_key() -> dict | None:
+def _triton_cache_key(capability: int = PROBE_CAPABILITY) -> dict | None:
     """Identity of the installed Triton for the on-disk verdict cache.
 
     Cheap: locates the package without importing it and stats the compiled
@@ -326,6 +332,7 @@ def _triton_cache_key() -> dict | None:
         return None
     return {
         "probe_version": PROBE_VERSION,
+        "probe_capability": capability,
         "triton_file": os.path.abspath(origin),
         "triton_version": version,
         "libtriton": lib,
@@ -383,7 +390,9 @@ def _store_cached(key: dict, verdict: ProbeVerdict) -> None:
         logger.debug("pascal_triton: verdict not cached on disk: %s", exc)
 
 
-def _diagnose(use_disk_cache: bool = True) -> list[str] | None:
+def _diagnose(
+    use_disk_cache: bool = True, capability: int = PROBE_CAPABILITY
+) -> list[str] | None:
     """Runs the probe (or reads its stored verdict) and interprets it.
 
     Returns:
@@ -391,17 +400,28 @@ def _diagnose(use_disk_cache: bool = True) -> list[str] | None:
         list of human-readable problem lines (never empty).
 
     """
-    key = _triton_cache_key() if use_disk_cache else None
+    if use_disk_cache:
+        key = (
+            _triton_cache_key()
+            if capability == PROBE_CAPABILITY
+            else _triton_cache_key(capability)
+        )
+    else:
+        key = None
     verdict = _load_cached(key) if key is not None else None
     if verdict is None:
         try:
-            ptx = compile_probe_ptx()
+            ptx = (
+                compile_probe_ptx()
+                if capability == PROBE_CAPABILITY
+                else compile_probe_ptx(capability)
+            )
         except Exception as exc:  # noqa: BLE001 - any failure = unverifiable
             return [
-                "cannot verify: compiling the sm_61 atomic probe failed "
-                f"({type(exc).__name__}: {exc})"
+                f"cannot verify: compiling the sm_{capability} atomic probe "
+                f"failed ({type(exc).__name__}: {exc})"
             ]
-        verdict = classify_probe_ptx(ptx)
+        verdict = classify_probe_ptx(ptx, capability=capability)
         if key is not None:
             _store_cached(key, verdict)
     if verdict.patched:
@@ -412,67 +432,73 @@ def _diagnose(use_disk_cache: bool = True) -> list[str] | None:
     if verdict.patched is None:
         return [f"cannot verify{where}: {verdict.detail}"]
     return [
-        f"the installed Triton{where} lowers atomics for sm_61 without the "
-        f"Pascal patch: {verdict.detail}"
+        f"the installed Triton{where} lowers atomics for sm_{capability} "
+        f"without the Pascal patch: {verdict.detail}"
     ]
 
 
-def _message(problems: list[str]) -> str:
+def _message(problems: list[str], capability: int = PROBE_CAPABILITY) -> str:
     found = "\n".join(f"    {line}" for line in problems)
+    verify_cmd = (
+        "python -m vllm.utils.pascal_triton"
+        if capability == PROBE_CAPABILITY
+        else f"python -m vllm.utils.pascal_triton --arch {capability}"
+    )
     return (
-        "Pascal (sm_61) execution requires the Pascal-patched Triton build, "
-        "but the installed Triton could not be verified as that build.\n"
+        f"Pascal (sm_{capability}) execution requires the Pascal-patched Triton "
+        "build, but the installed Triton could not be verified as that build.\n"
         f"  Found:\n{found}\n"
         f"  Required: a Triton 3.7.1 build with the commit '{PATCH_TITLE}', "
         f"e.g. the wheel {PATCHED_WHEEL} of the {PATCHED_RELEASE} release at "
         f"{RELEASE_URL} (sha256 {PATCHED_WHEEL_SHA256}). Stock Triton emits "
-        "sm_70-only PTX memory-order qualifiers that ptxas rejects on sm_61, "
-        "so Triton-generated atomics fail to compile or are lowered wrongly.\n"
+        f"sm_70-only PTX memory-order qualifiers that ptxas rejects on "
+        f"sm_{capability}, so Triton-generated atomics fail to compile or are "
+        "lowered wrongly.\n"
         f"  Install:  python -m pip install --no-deps --force-reinstall "
         f"<downloaded {PATCHED_WHEEL}>\n"
-        f"  Verify:   python -m vllm.utils.pascal_triton\n"
+        f"  Verify:   {verify_cmd}\n"
         f"  Bypass (diagnostics only; kernels may fail or be wrong): set "
         f"{ALLOW_UNVERIFIED_ENV}=1 to turn this error into a warning."
     )
 
 
-_UNSET = object()
-# Memoised finding: ``None`` = verified, else the list of problem lines. Only
-# the finding is cached (the raise/warn decision is re-evaluated per call).
-_finding: object = _UNSET
-_warned = False
+# Memoised findings keyed by capability: ``None`` = verified, else problem lines.
+# Only the finding is cached (the raise/warn decision is re-evaluated per call).
+_findings: dict[int, list[str] | None] = {}
+_warned_caps: set[int] = set()
 
 
-def check_patched_triton() -> None:
-    """Checks the installed Triton lowers sm_61 atomics the patched way.
+def check_patched_triton(capability: int = PROBE_CAPABILITY) -> None:
+    """Checks the installed Triton lowers ``sm_{capability}`` atomics properly.
 
     This is the UNCONDITIONAL check: it does not look at the device. Callers
     on shared paths must use `ensure_patched_triton_on_pascal`. ``triton`` is
-    imported here, never at module import time. The finding is memoised, so
-    the probe runs at most once per process (and not at all when a verdict for
-    the same Triton install is stored on disk).
+    imported here, never at module import time. The finding is memoised per
+    capability, so the probe runs at most once per process (and not at all when
+    a verdict for the same Triton install is stored on disk).
 
     Raises:
         PascalTritonError: If the installed Triton is not patched or the probe
             cannot establish it, unless ``PASCAL_TRITON_ALLOW_UNVERIFIED=1`` is
-            set, in which case a single warning per process is logged instead.
+            set, in which case a single warning per capability per process is
+            logged instead.
 
     """
-    global _finding, _warned
-    if _finding is _UNSET:
-        _finding = _diagnose()
-    problems = _finding
+    if capability not in _findings:
+        _findings[capability] = _diagnose(capability=capability)
+    problems = _findings[capability]
     if problems is None:
         return
     assert isinstance(problems, list)
-    message = _message(problems)
+    message = _message(problems, capability=capability)
     if os.environ.get(ALLOW_UNVERIFIED_ENV) == "1":
-        if not _warned:
-            _warned = True
+        if capability not in _warned_caps:
+            _warned_caps.add(capability)
             logger.warning(
-                "%s=1: continuing on sm_61 WITHOUT a verified patched "
+                "%s=1: continuing on sm_%d WITHOUT a verified patched "
                 "Triton (diagnostic mode).\n%s",
                 ALLOW_UNVERIFIED_ENV,
+                capability,
                 message,
             )
         return
@@ -480,13 +506,13 @@ def check_patched_triton() -> None:
 
 
 def ensure_patched_triton_on_pascal(device=None) -> None:
-    """Runs `check_patched_triton` unless the target is verified not sm_61.
+    """Runs `check_patched_triton` unless the target is verified not Pascal.
 
     Fails closed: the check is skipped only when the capability of the
-    execution target is POSITIVELY known to be something other than (6, 1), or
+    execution target is POSITIVELY known to be outside {(6, 0), (6, 1)}, or
     the platform is not CUDA at all (CPU, ROCm, XPU: ``triton`` is not
     imported, nothing is compiled, nothing is raised). A CUDA platform whose
-    capability query raises or returns nothing is treated like sm_61 and
+    capability query raises or returns nothing is treated like Pascal and
     must present the patched build.
 
     Args:
@@ -502,21 +528,23 @@ def ensure_patched_triton_on_pascal(device=None) -> None:
         NOT_PASCAL,
         UNKNOWN,
         pascal_capability_state,
+        pascal_target_capability,
     )
 
     state = pascal_capability_state(device)
     if state == NOT_PASCAL:
         return
     if state != UNKNOWN:
-        check_patched_triton()
+        cap = pascal_target_capability(device) or PROBE_CAPABILITY
+        check_patched_triton(cap)
         return
     try:
-        check_patched_triton()
+        check_patched_triton(PROBE_CAPABILITY)
     except PascalTritonError as exc:
         raise PascalTritonError(
             "The compute capability of the execution target could not be "
-            "determined, so sm_61 cannot be ruled out; the patched-Triton "
-            "check was therefore applied and failed.\n" + str(exc)
+            "determined, so sm_60/sm_61 cannot be ruled out; the "
+            "patched-Triton check was therefore applied and failed.\n" + str(exc)
         ) from exc
 
 
@@ -596,7 +624,14 @@ def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m vllm.utils.pascal_triton",
         description="Checks that the installed Triton has the Pascal patch "
-        "(compiles an sm_61 atomic probe to PTX; no GPU or ptxas needed).",
+        "(compiles a Pascal atomic probe to PTX; no GPU or ptxas needed).",
+    )
+    parser.add_argument(
+        "--arch",
+        type=int,
+        choices=SUPPORTED_PROBE_CAPABILITIES,
+        default=PROBE_CAPABILITY,
+        help="Pascal SM architecture to probe (60 for P100, 61 for P40; default: 61)",
     )
     parser.add_argument(
         "--hash",
@@ -607,11 +642,11 @@ def _main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     for line in installed_wheel_identity(hash_file=args.hash):
         print(f"[identity] {line}")
-    problems = _diagnose(use_disk_cache=False)
+    problems = _diagnose(use_disk_cache=False, capability=args.arch)
     if problems:
-        print(_message(problems))
+        print(_message(problems, capability=args.arch))
         return 1
-    print("The installed Triton is the Pascal-patched build.")
+    print(f"The installed Triton is the Pascal-patched build (sm_{args.arch}).")
     return 0
 
 

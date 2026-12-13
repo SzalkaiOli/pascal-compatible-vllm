@@ -20,7 +20,7 @@ from vllm.platforms import current_platform
 from vllm.platforms.interface import DeviceCapability
 from vllm.utils.math_utils import cdiv, next_power_of_2
 from vllm.utils.pascal_capability import (
-    is_pascal_sm61,
+    is_pascal,
     pascal_int_override,
     pascal_opt_in,
 )
@@ -97,10 +97,9 @@ def _pascal_features_ok(impl, attn_metadata, query) -> bool:
         and attn_metadata.causal is True
         and attn_metadata.mm_prefix_range_tensor is None
         and attn_metadata.rswa_prefix_lens is None
-        # Exactly the part the fp32 SDPA paths are tuned on (Pascal selection
-        # requires capability (6, 1) EXACTLY). A platform that cannot report a
-        # capability is False, not an AttributeError.
-        and is_pascal_sm61()
+        # Pascal SDPA opt-in paths cover compute capability 6.0 and 6.1.
+        # A platform that cannot report a capability is False, not an AttributeError.
+        and is_pascal()
         # Never inside CUDA-graph capture: both SDPA paths loop in Python over a
         # per-batch plan (offsets, context lengths, block rows) built on the
         # host, so a captured graph would replay the capture batch's geometry.

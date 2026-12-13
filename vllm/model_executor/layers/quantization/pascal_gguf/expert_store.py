@@ -578,6 +578,15 @@ class StreamedExpertExecutor:
             check_mmvq_layout(store, self.layers)
             used = [store.layers[lyr] for lyr in self.layers]
             if self.act_prec == "q8":
+                dev = torch.device(device)
+                if dev.type == "cuda":
+                    cap = tuple(torch.cuda.get_device_capability(dev))[:2]
+                    if cap < (6, 1):
+                        raise ValueError(
+                            f"PASCAL_GGUF_A2_PREC=q8 requires compute capability "
+                            f">= 6.1 (__dp4a), got {cap[0]}.{cap[1]}; set "
+                            f"PASCAL_GGUF_A2_PREC=f32 on sm_60"
+                        )
                 for le in used:
                     le.act.require_swiglu("PASCAL_GGUF_A2_PREC=q8")
                 no_int8 = {

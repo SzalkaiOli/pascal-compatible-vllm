@@ -64,8 +64,8 @@ def _counting(calls: list):
 @pytest.fixture
 def fresh(monkeypatch, tmp_path):
     """Resets the per-process memo and points the disk cache at tmp_path."""
-    monkeypatch.setattr(pt, "_finding", pt._UNSET)
-    monkeypatch.setattr(pt, "_warned", False)
+    monkeypatch.setattr(pt, "_findings", {})
+    monkeypatch.setattr(pt, "_warned_caps", set())
     monkeypatch.setattr(pt, "_cache_dir", lambda: str(tmp_path / "cache"))
     monkeypatch.delenv(pt.ALLOW_UNVERIFIED_ENV, raising=False)
     return tmp_path / "cache"
@@ -281,6 +281,63 @@ def test_wheel_identity_does_not_hash_by_default(monkeypatch):
     assert any(pt.PATCHED_WHEEL_SHA256 in line for line in lines) or (
         lines == ["no 'triton' distribution metadata found"]
     )
+
+
+def test_sm60_patched_and_unpatched_ptx():
+    sm60_patched = PATCHED_PTX.replace("sm_61", "sm_60")
+    assert pt.classify_probe_ptx(sm60_patched, capability=60).patched is True
+    assert pt.classify_probe_ptx(PATCHED_PTX, capability=60).patched is None
+    unpatched = _with_atomic(
+        "@%p1 atom.global.gpu.acq_rel.add.u32 %r1, [ %rd1 + 0 ], %r2;", "", ""
+    ).replace("sm_61", "sm_60")
+    assert pt.classify_probe_ptx(unpatched, capability=60).patched is False
+
+
+def test_sm60_and_sm61_cache_keys_and_memo_are_isolated(fresh, monkeypatch):
+    from vllm.utils import pascal_capability as pc
+
+    seen_caps: list[int] = []
+
+    def fake_compile(capability: int = 61) -> str:
+        seen_caps.append(capability)
+        return PATCHED_PTX.replace("sm_61", f"sm_{capability}")
+
+    monkeypatch.setattr(pt, "compile_probe_ptx", fake_compile)
+    monkeypatch.setattr(
+        pt,
+        "_triton_cache_key",
+        lambda capability=61: {
+            "probe_version": pt.PROBE_VERSION,
+            "probe_capability": capability,
+            "triton_file": "/fake/triton.py",
+            "triton_version": "3.7.1",
+            "libtriton": "/fake/libtriton.so",
+            "libtriton_size": 1,
+            "libtriton_mtime_ns": 1,
+        },
+    )
+    monkeypatch.setattr(pc, "pascal_capability_state", lambda device=None: pc.PASCAL)
+    monkeypatch.setattr(pc, "pascal_target_capability", lambda device=None: 60)
+
+    pt.ensure_patched_triton_on_pascal(0)
+    pt.ensure_patched_triton_on_pascal(0)
+    assert seen_caps == [60]
+    assert len(list(fresh.iterdir())) == 1
+    assert pt._triton_cache_key(60) != pt._triton_cache_key(61)
+
+
+def test_cli_arch_60_passes_capability(monkeypatch, capsys):
+    seen: list[int] = []
+
+    def fake_diag(use_disk_cache: bool = True, capability: int = 61):
+        seen.append(capability)
+        return None
+
+    monkeypatch.setattr(pt, "installed_wheel_identity", lambda hash_file=False: [])
+    monkeypatch.setattr(pt, "_diagnose", fake_diag)
+    assert pt._main(["--arch", "60"]) == 0
+    assert seen == [60]
+    assert "sm_60" in capsys.readouterr().out
 
 
 # ------------------------------------------------- real Triton (CPU compile)

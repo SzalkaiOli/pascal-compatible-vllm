@@ -34,7 +34,9 @@ def _load_ext():
     if _ext is None:
         from vllm.utils.pascal_jit import load_pascal_cuda_extension
 
-        _ext = load_pascal_cuda_extension("pascal_skinny_gemm", [_CUDA_SRC])
+        _ext = load_pascal_cuda_extension(
+            "pascal_skinny_gemm", [_CUDA_SRC], for_device=True
+        )
     return _ext
 
 

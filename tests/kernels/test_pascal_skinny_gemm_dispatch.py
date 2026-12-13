@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""The sm_61 skinny fp16 GEMM is the default unquantized GEMM on Pascal only."""
+"""The skinny fp16 GEMM runs by default on sm_61 and via opt-in on sm_60."""
 
 import pytest
 import torch
@@ -12,8 +12,16 @@ from vllm.platforms import current_platform
 pytestmark = pytest.mark.skipif(not current_platform.is_cuda(), reason="CUDA dispatch")
 
 
+def _is_sm60() -> bool:
+    return tuple(torch.cuda.get_device_capability())[:2] == (6, 0)
+
+
 def _is_sm61() -> bool:
-    return torch.cuda.get_device_capability() == (6, 1)
+    return tuple(torch.cuda.get_device_capability())[:2] == (6, 1)
+
+
+def _is_pascal() -> bool:
+    return _is_sm60() or _is_sm61()
 
 
 @pytest.mark.parametrize("env", [None, "0", "1"])
@@ -23,12 +31,13 @@ def test_dispatch(monkeypatch, env):
     else:
         monkeypatch.setenv(skinny.SKINNY_GEMM_ENV, env)
     got = utils.dispatch_unquantized_gemm()
-    want_skinny = _is_sm61() and env != "0"
+    want_skinny = (_is_sm61() and env != "0") or (_is_sm60() and env == "1")
     assert (got is skinny.pascal_unquantized_gemm) is want_skinny
 
 
 @pytest.mark.skipif(
-    not current_platform.is_cuda() or not _is_sm61(), reason="sm_61 kernel"
+    not current_platform.is_cuda() or not _is_pascal(),
+    reason="Pascal (sm_60/sm_61) kernel",
 )
 @pytest.mark.parametrize("m", [1, 2, 7, 16, 17])
 def test_matches_fp64_reference(m):

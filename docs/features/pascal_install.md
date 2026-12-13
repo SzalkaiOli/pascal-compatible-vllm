@@ -1,8 +1,9 @@
-# Installing vLLM for Pascal GPUs (compute capability 6.1)
+# Installing vLLM for Pascal GPUs (compute capability 6.1 and experimental 6.0)
 
-These steps build this fork for NVIDIA **Pascal** cards (Tesla P40, GTX 10-series, Titan Xp), alone or together with
-newer cards. They were run end to end on a fresh clone and a fresh virtual environment (Ubuntu, Python 3.12, CUDA 12.4
-toolkit). Model-specific launch notes: [Qwen4 on Pascal](pascal_gguf_qwen4.md), [ERNIE 5.5 on Pascal](pascal_gguf_ernie55.md).
+These steps build this fork for NVIDIA **Pascal** cards: compute capability `6.1` (Tesla P40, GTX 10-series, Titan Xp)
+and experimental `6.0` (Tesla P100, `UNVERIFIED ON GPU`), alone or together with newer cards. They were run end to end
+on a fresh clone and a fresh virtual environment (Ubuntu, Python 3.12, CUDA 12.4 toolkit). Model-specific launch notes:
+[Qwen4 on Pascal](pascal_gguf_qwen4.md), [ERNIE 5.5 on Pascal](pascal_gguf_ernie55.md).
 
 ## Why the steps differ from upstream
 
@@ -35,9 +36,9 @@ uv pip install --reinstall-package triton ./triton-3.7.1-cp312-cp312-linux_x86_6
 # 3. runtime and build requirements without the CUDA 13-only packages; --torch-backend keeps torch on the cu126 build
 uv pip install -r requirements/pascal.txt --torch-backend cu126
 grep -v '^torch' requirements/build/cuda.txt > /tmp/build_reqs.txt && uv pip install -r /tmp/build_reqs.txt
-# 4. build: list 6.1 (not 6.1+PTX) for Pascal; add the other cards' architectures if the host mixes cards ("6.1;8.6")
+# 4. build: list 6.1 (or 6.0 for Tesla P100, not +PTX); add newer cards' architectures if the host mixes cards ("6.1;8.6", "6.0;8.6")
 TORCH_CUDA_ARCH_LIST="6.1" MAX_JOBS=8 uv pip install --no-build-isolation --no-deps .
-# 5. check that the installed Triton is the patched build
+# 5. check that the installed Triton is the patched build (add --arch 60 for Tesla P100)
 python -m vllm.utils.pascal_triton
 ```
 
@@ -53,7 +54,13 @@ use for the card they run on (cached under `~/.cache`), whatever the architectur
 
 * Builds that target 6.x leave out FlashAttention 2/3 (they cannot be compiled for 6.x); newer cards in such a build use
   another attention backend.
-* Tested architecture lists: `"6.1"` and `"6.1;8.6"`.
+* Tested architecture lists: `"6.1"` and `"6.1;8.6"`. For Tesla P100 (`sm_60`, `UNVERIFIED ON GPU`), use
+  `TORCH_CUDA_ARCH_LIST="6.0"` (or `"6.0;8.6"`).
+* **Tesla P100 (`sm_60`) differences**: GP100 lacks the `__dp4a` instruction (`sm_61+`), so all DP4A opt-ins
+  (`PASCAL_GGUF_A2_PREC=q8`, `PASCAL_GGUF_DENSE_DP4A`, `PASCAL_GGUF_DECODE_DP4A`, `PASCAL_GGUF_EXPERT_DP4A`,
+  `pascal_dp4a`) stay `sm_61`-only; streamed GGUF uses `PASCAL_GGUF_A2_PREC=f32`. Unlike P40, P100 has native FP16, so
+  P40 FP16-workaround defaults stay off unless opted in. With 16 GB VRAM per card on 35B+ MoE models, tune
+  `PASCAL_GGUF_PARTIAL_SLOTS` / `PASCAL_GGUF_RESIDENCY=swap|host_backed` and `--kv-cache-memory-bytes`.
 * 6.x entries are compiled as SASS (machine code for that architecture) only; `+PTX` is not supported for 6.x. Write
   `6.1`, not `6.1+PTX`: the build drops global PTX requests (with a warning), and `setup.py` only recognises the plain
   form when it decides to leave FlashAttention 2/3 out, so on a host without a visible Pascal card `6.1+PTX` makes it

@@ -231,3 +231,17 @@ def test_page_ranges_merge_shared_pages_only():
         (0, 2 * PAGE),
         (3 * PAGE, 5 * PAGE),
     ]
+
+
+def test_mmvq_q8_rejects_sm60_device(tmp_path, monkeypatch):
+    monkeypatch.setenv("PASCAL_GGUF_A2_PREC", "q8")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev=None: (6, 0))
+    rng = np.random.default_rng(5)
+    m = GgufModel(
+        S.write_gguf(tmp_path / "w.gguf", S.ernie_meta(), S.ernie_tensors(rng))
+    )
+    store = ES.ExpertStore(m, 3, layers=[1], activation=ES.SWIGLU)
+    with pytest.raises(ValueError, match="PASCAL_GGUF_A2_PREC=f32"):
+        ES.StreamedExpertExecutor(
+            store, torch.device("cuda:0"), workspace_experts=2, expand_backend="mmvq"
+        )

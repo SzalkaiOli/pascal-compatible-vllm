@@ -53,3 +53,16 @@ def test_key_changes_with_python_and_cxx_abi(src, monkeypatch):
     assert after_abi != before
     monkeypatch.setattr(sys.implementation, "cache_tag", "other-311", raising=False)
     assert _key(src) != after_abi
+
+
+def test_device_gencode_sm60_and_floor(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev=0: (6, 0))
+    assert J.device_gencode() == "-gencode=arch=compute_60,code=sm_60"
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev=0: (6, 1))
+    assert J.device_gencode() == J._PASCAL_GENCODE
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev=0: (5, 2))
+    with pytest.raises(ValueError, match="below 6.0"):
+        J.device_gencode()
