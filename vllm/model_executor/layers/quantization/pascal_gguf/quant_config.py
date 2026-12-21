@@ -192,7 +192,7 @@ class PascalGgufConfig(QuantizationConfig):
 
     @classmethod
     def get_min_capability(cls) -> int:
-        return 61
+        return 60
 
     @classmethod
     def get_config_filenames(cls) -> list[str]:

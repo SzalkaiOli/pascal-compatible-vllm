@@ -274,3 +274,11 @@ def test_dp4a_capability_handles_stubbed_device_and_situ_order(tmp_path, monkeyp
         ES.StreamedExpertExecutor(
             store, "cuda", workspace_experts=2, expand_backend="mmvq"
         )
+
+
+def test_pascal_gguf_min_capability_allows_sm60():
+    from vllm.model_executor.layers.quantization.pascal_gguf.quant_config import (
+        PascalGgufConfig,
+    )
+
+    assert PascalGgufConfig.get_min_capability() == 60
