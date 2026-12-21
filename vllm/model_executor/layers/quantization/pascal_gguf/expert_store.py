@@ -421,6 +421,26 @@ def check_mmvq_layout(store: "ExpertStore", layers: list[int]) -> None:
             )
 
 
+def _dp4a_capability(dev: Any) -> tuple[int, int] | None:
+    """(major, minor) of ``dev``, or None when no CUDA device can be queried.
+
+    ``mmvq()``'s TORCH_CHECK is the hard capability gate; this only turns the
+    common sm_60 + q8 mistake into a readable message, so a device that cannot
+    be asked (no CUDA context, a stubbed device in tests) must not fail here.
+    """
+    if getattr(dev, "type", None) != "cuda":
+        return None
+    idx = getattr(dev, "index", None)
+    try:
+        return tuple(
+            torch.cuda.get_device_capability(
+                idx if idx is not None else torch.cuda.current_device()
+            )
+        )[:2]
+    except (RuntimeError, AssertionError, TypeError):
+        return None
+
+
 class StreamedExpertExecutor:
     """Runs routed experts from compact storage inside a fixed workspace.
 
@@ -578,15 +598,6 @@ class StreamedExpertExecutor:
             check_mmvq_layout(store, self.layers)
             used = [store.layers[lyr] for lyr in self.layers]
             if self.act_prec == "q8":
-                dev = torch.device(device)
-                if dev.type == "cuda":
-                    cap = tuple(torch.cuda.get_device_capability(dev))[:2]
-                    if cap < (6, 1):
-                        raise ValueError(
-                            f"PASCAL_GGUF_A2_PREC=q8 requires compute capability "
-                            f">= 6.1 (__dp4a), got {cap[0]}.{cap[1]}; set "
-                            f"PASCAL_GGUF_A2_PREC=f32 on sm_60"
-                        )
                 for le in used:
                     le.act.require_swiglu("PASCAL_GGUF_A2_PREC=q8")
                 no_int8 = {
@@ -595,6 +606,13 @@ class StreamedExpertExecutor:
                 if no_int8:
                     raise NotImplementedError(
                         f"PASCAL_GGUF_A2_PREC=q8 does not support {sorted(no_int8)}"
+                    )
+                cap = _dp4a_capability(torch.device(device))
+                if cap is not None and cap < (6, 1):
+                    raise ValueError(
+                        f"PASCAL_GGUF_A2_PREC=q8 requires compute capability "
+                        f">= 6.1 (__dp4a), got {cap[0]}.{cap[1]}; set "
+                        f"PASCAL_GGUF_A2_PREC=f32 on sm_60"
                     )
             if self._prefill_kernel == "gemm":
                 for le in used:

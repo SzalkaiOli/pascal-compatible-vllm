@@ -234,7 +234,10 @@ def test_page_ranges_merge_shared_pages_only():
 
 
 def test_mmvq_q8_rejects_sm60_device(tmp_path, monkeypatch):
+    from vllm.model_executor.layers.quantization.pascal_gguf import mmvq_cuda as MV
+
     monkeypatch.setenv("PASCAL_GGUF_A2_PREC", "q8")
+    monkeypatch.setattr(MV, "load", lambda *a, **k: object())
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev=None: (6, 0))
     rng = np.random.default_rng(5)
     m = GgufModel(
@@ -244,4 +247,30 @@ def test_mmvq_q8_rejects_sm60_device(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="PASCAL_GGUF_A2_PREC=f32"):
         ES.StreamedExpertExecutor(
             store, torch.device("cuda:0"), workspace_experts=2, expand_backend="mmvq"
+        )
+
+
+def test_dp4a_capability_handles_stubbed_device_and_situ_order(tmp_path, monkeypatch):
+    from vllm.model_executor.layers.quantization.pascal_gguf import mmvq_cuda as MV
+
+    assert ES._dp4a_capability(CPU) is None
+    fake_dev = type("D", (), {"type": "cuda"})()
+    monkeypatch.setattr(
+        torch.cuda, "current_device", lambda: (_ for _ in ()).throw(RuntimeError())
+    )
+    assert ES._dp4a_capability(fake_dev) is None
+
+    monkeypatch.setenv("PASCAL_GGUF_A2_PREC", "q8")
+    monkeypatch.setattr(MV, "load", lambda *a, **k: object())
+    monkeypatch.setattr(ES.torch, "device", lambda d: fake_dev)
+    rng = np.random.default_rng(5)
+    m = GgufModel(
+        S.write_gguf(tmp_path / "w.gguf", S.ernie_meta(), S.ernie_tensors(rng))
+    )
+    store = ES.ExpertStore(
+        m, 3, layers=[1], activation=ES.ExpertActivation("situ", 4.0, 25.0)
+    )
+    with pytest.raises(NotImplementedError, match="SwiGLU only"):
+        ES.StreamedExpertExecutor(
+            store, "cuda", workspace_experts=2, expand_backend="mmvq"
         )
